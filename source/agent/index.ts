@@ -188,6 +188,11 @@ export async function* runAgent(
       messages,
     });
 
+    // Add assistant message to history
+    messages.push({ role: "assistant", content: response.content });
+
+    const toolResults: Anthropic.ToolResultBlockParam[] = [];
+
     // Process response content
     for (const block of response.content) {
       if (block.type === "text") {
@@ -210,20 +215,21 @@ export async function* runAgent(
           isError,
         };
 
-        // Add assistant message and tool result to history
-        messages.push({ role: "assistant", content: response.content });
-        messages.push({
-          role: "user",
-          content: [
-            {
-              type: "tool_result",
-              tool_use_id: block.id,
-              content: JSON.stringify(result),
-              is_error: isError,
-            },
-          ],
+        toolResults.push({
+          type: "tool_result",
+          tool_use_id: block.id,
+          content: JSON.stringify(result),
+          is_error: isError,
         });
       }
+    }
+
+    // If we executed tools, add the results to history
+    if (toolResults.length > 0) {
+      messages.push({
+        role: "user",
+        content: toolResults,
+      });
     }
 
     // Check if we should continue

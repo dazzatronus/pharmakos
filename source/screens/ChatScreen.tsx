@@ -7,13 +7,14 @@ import { ChatHistory } from "../components/chat/ChatHistory.js";
 import { ChatInput } from "../components/chat/ChatInput.js";
 import { EmailPreview } from "../components/email/EmailPreview.js";
 import { useAgent } from "../state/hooks/useAgent.js";
+import { useSync } from "../state/hooks/useSync.js";
 import { syncStateAtom } from "../state/atoms/sync.js";
 import { unreadCountAtom, selectedEmailIdAtom } from "../state/atoms/emails.js";
 
 export function ChatScreen() {
   const { exit } = useApp();
   const { messages, isThinking, sendMessage } = useAgent();
-  const [syncState] = useAtom(syncStateAtom);
+  const { syncState } = useSync();
   const [unreadCount] = useAtom(unreadCountAtom);
   const [selectedEmailId] = useAtom(selectedEmailIdAtom);
   const [showEmailPane, setShowEmailPane] = useState(false);
@@ -52,6 +53,8 @@ export function ChatScreen() {
 
       <StatusBar
         syncStatus={syncState.status}
+        syncMessage={syncState.message}
+        progress={syncState.progress}
         unreadCount={unreadCount}
         lastSync={syncState.lastSync}
         shortcuts={[

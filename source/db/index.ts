@@ -29,28 +29,28 @@ export async function getEmailsTable(): Promise<lancedb.Table> {
         threadId: "__dummy__",
         subject: "",
         fromEmail: "",
-        fromName: null,
+        fromName: "", // Force String type
         toEmails: "[]",
-        ccEmails: null,
+        ccEmails: "[]", // Force String type
         date: 0,
         snippet: "",
-        bodyText: null,
-        bodyHtml: null,
+        bodyText: "", // Force String type
+        bodyHtml: "", // Force String type
         labels: "[]",
         isUnread: false,
         isStarred: false,
         isImportant: false,
         vector: new Array(384).fill(0),
-        triageCategory: null,
-        triageConfidence: null,
-        triageAction: null,
+        triageCategory: "personal", // Force String type
+        triageConfidence: 0, // Force Number type
+        triageAction: "none", // Force String type
         userOverride: false,
-        historyId: null,
+        historyId: "", // Force String type
         syncedAt: 0,
         indexedAt: 0,
       };
 
-      emailsTable = await db!.createTable("emails", [dummyRecord]);
+      emailsTable = await db!.createTable("emails", [dummyRecord] as any);
 
       // Delete dummy record
       await emailsTable.delete('id = "__dummy__"');
@@ -125,7 +125,7 @@ export async function getRulesTable(): Promise<lancedb.Table> {
         },
       ];
 
-      rulesTable = await db!.createTable("triage_rules", builtinRules);
+      rulesTable = await db!.createTable("triage_rules", builtinRules as any);
     }
   }
 

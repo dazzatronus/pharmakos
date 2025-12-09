@@ -1,9 +1,19 @@
 import { parentPort, workerData } from "worker_threads";
 import { google, type gmail_v1 } from "googleapis";
+import * as path from "path";
+import { fileURLToPath } from "url";
+// type imports (safe)
 import type { MainToWorkerMessage, WorkerToMainMessage, EmailWithVector, SyncPhase } from "./protocol.js";
-import { generateEmbeddings, emailToEmbeddingText } from "./embeddings/encoder.js";
 import type { Email } from "../types/email.js";
-import { debug, info, warn, error } from "../utils/logger.js";
+
+// Dynamic import for encoder to handle ts/js extension
+const isTs = path.extname(import.meta.url) === ".ts";
+const encoderPath = `./embeddings/encoder.${isTs ? "ts" : "js"}`;
+const { generateEmbeddings, emailToEmbeddingText } = await import(encoderPath);
+
+// Dynamic import for logger
+const loggerPath = `../utils/logger.${isTs ? "ts" : "js"}`;
+const { debug, info, warn, error } = await import(loggerPath);
 
 let gmailClient: gmail_v1.Gmail | null = null;
 let shouldStop = false;
@@ -25,8 +35,8 @@ parentPort?.on("message", async (message: MainToWorkerMessage) => {
 
     case "START_SYNC":
       shouldStop = false;
-      info("sync", `Starting sync (fullSync: ${message.payload.fullSync})`);
-      await runSync(message.payload.fullSync);
+      info("sync", `Starting sync (fullSync: ${message.payload.fullSync}, historyId: ${message.payload.historyId})`);
+      await runSync(message.payload.fullSync, message.payload.historyId);
       break;
 
     case "STOP_SYNC":
@@ -42,12 +52,17 @@ parentPort?.on("message", async (message: MainToWorkerMessage) => {
 });
 
 async function initializeGmailClient(credentials: {
+  clientId: string;
+  clientSecret: string;
   accessToken: string;
   refreshToken: string;
   expiry: number;
 }) {
   info("sync", "Initializing Gmail client");
-  const oauth2Client = new google.auth.OAuth2();
+  const oauth2Client = new google.auth.OAuth2(
+    credentials.clientId,
+    credentials.clientSecret
+  );
 
   oauth2Client.setCredentials({
     access_token: credentials.accessToken,
@@ -70,7 +85,7 @@ async function initializeGmailClient(credentials: {
   info("sync", "Gmail client initialized successfully");
 }
 
-async function runSync(fullSync: boolean) {
+async function runSync(fullSync: boolean, startHistoryId?: string, existingIds: string[] = []) {
   if (!gmailClient) {
     error("sync", "Gmail client not initialized");
     send({
@@ -83,74 +98,151 @@ async function runSync(fullSync: boolean) {
   try {
     info("sync", "Starting sync process");
     sendProgress("initializing", 0, 0, "Starting sync...");
-    send({ type: "SYNC_STARTED", payload: { historyId: "" } });
+    
+    // Get current profile to get newest history ID
+    const profile = await gmailClient.users.getProfile({ userId: "me" });
+    const newHistoryId = profile.data.historyId;
+
+    send({ type: "SYNC_STARTED", payload: { historyId: newHistoryId || "" } });
 
     // Phase 1: Get message list
     const messageIds: string[] = [];
-    let pageToken: string | undefined;
     let pageCount = 0;
 
-    debug("sync", "Phase 1: Fetching message list");
-    sendProgress("fetching_messages", 0, -1, "Fetching message list...");
+    if (!fullSync && startHistoryId) {
+      debug("sync", `Phase 1: Checking history since ${startHistoryId}`);
+      sendProgress("fetching_messages", 0, -1, "Checking history...");
+      
+      try {
+        let pageToken: string | undefined;
+        do {
+          const response = await gmailClient.users.history.list({
+            userId: "me",
+            startHistoryId,
+            historyTypes: ["messageAdded"],
+            pageToken,
+          });
 
-    do {
-      if (shouldStop) {
-        info("sync", "Sync stopped by user");
-        return;
+          const history = response.data.history || [];
+          for (const record of history) {
+            if (record.messagesAdded) {
+              for (const added of record.messagesAdded) {
+                if (added.message?.id) {
+                  messageIds.push(added.message.id);
+                }
+              }
+            }
+          }
+          pageToken = response.data.nextPageToken || undefined;
+        } while (pageToken);
+        
+        info("sync", `History check found ${messageIds.length} new messages`);
+      } catch (err: any) {
+        if (err.code === 404) {
+          warn("sync", "History ID not found (expired), falling back to full sync");
+          messageIds.length = 0;
+          startHistoryId = undefined;
+        } else {
+          throw err;
+        }
       }
+    }
 
-      const response = await gmailClient.users.messages.list({
-        userId: "me",
-        maxResults: 100,
-        pageToken,
-        labelIds: fullSync ? undefined : ["INBOX"],
-      });
+    // Fallback to full list if no history ID or history check failed
+    if ((fullSync || !startHistoryId) && messageIds.length === 0) {
+      debug("sync", "Phase 1: Fetching full message list");
+      sendProgress("fetching_messages", 0, -1, "Fetching message list...");
+      
+      let pageToken: string | undefined;
+      do {
+        if (shouldStop) {
+          info("sync", "Sync stopped by user");
+          return;
+        }
 
-      const ids = response.data.messages?.map((m) => m.id!) || [];
-      messageIds.push(...ids);
-      pageCount++;
+        const response = await gmailClient.users.messages.list({
+          userId: "me",
+          maxResults: 500,
+          pageToken,
+          labelIds: fullSync ? undefined : ["INBOX"],
+        });
 
-      debug("sync", `Fetched page ${pageCount}, total messages: ${messageIds.length}`);
-      sendProgress("fetching_messages", messageIds.length, -1, `Found ${messageIds.length} messages...`);
+        const ids = response.data.messages?.map((m) => m.id!) || [];
+        messageIds.push(...ids);
+        pageCount++;
 
-      pageToken = response.data.nextPageToken || undefined;
-    } while (pageToken);
+        debug("sync", `Fetched page ${pageCount}, total messages: ${messageIds.length}`);
+        sendProgress("fetching_messages", messageIds.length, -1, `Found ${messageIds.length} messages...`);
+
+        pageToken = response.data.nextPageToken || undefined;
+
+        // Limit to 10000 emails
+        if (messageIds.length >= 10000) {
+          info("sync", "Limit reached: 10000 emails");
+          break;
+        }
+      } while (pageToken);
+    } 
 
     info("sync", `Phase 1 complete: Found ${messageIds.length} messages`);
-
+    
+    // Deduplicate IDs just in case
+    const uniqueIds = Array.from(new Set(messageIds));
+    
+    // Filter out existing emails (Resume/Dedupe)
+    const existingSet = new Set(existingIds);
+    const toFetch = uniqueIds.filter(id => !existingSet.has(id));
+    
+    info("sync", `Skipping ${uniqueIds.length - toFetch.length} existing emails, ${toFetch.length} to fetch`);
+    
     // Phase 2: Fetch message details in batches
-    const BATCH_SIZE = 50;
+    const BATCH_SIZE = 25; // Reduced batch size
     const allEmails: Email[] = [];
     let parseFailures = 0;
 
     debug("sync", "Phase 2: Fetching message details");
 
-    for (let i = 0; i < messageIds.length; i += BATCH_SIZE) {
+    for (let i = 0; i < toFetch.length; i += BATCH_SIZE) {
       if (shouldStop) {
         info("sync", "Sync stopped by user");
         return;
       }
 
-      const batch = messageIds.slice(i, i + BATCH_SIZE);
-      sendProgress("parsing_content", i, messageIds.length, `Fetching messages ${i + 1}-${Math.min(i + BATCH_SIZE, messageIds.length)}...`);
+      // Rate limiting: Delay between batches
+      if (i > 0) {
+        await new Promise(resolve => setTimeout(resolve, 250)); // 250ms delay
+      }
 
-      const messages = await Promise.all(
-        batch.map((id) =>
-          gmailClient!.users.messages.get({
-            userId: "me",
-            id,
-            format: "full",
-          })
-        )
-      );
+      const batch = toFetch.slice(i, i + BATCH_SIZE);
+      sendProgress("parsing_content", i, toFetch.length, `Fetching messages ${i + 1}-${Math.min(i + BATCH_SIZE, toFetch.length)}...`);
 
-      for (const msg of messages) {
-        const email = parseGmailMessage(msg.data);
-        if (email) {
-          allEmails.push(email);
-        } else {
-          parseFailures++;
+      try {
+        const messages = await Promise.all(
+          batch.map((id) =>
+            gmailClient!.users.messages.get({
+              userId: "me",
+              id,
+              format: "full",
+            })
+          )
+        );
+
+        for (const msg of messages) {
+          const email = parseGmailMessage(msg.data);
+          if (email) {
+            allEmails.push(email);
+          } else {
+            parseFailures++;
+          }
         }
+      } catch (err: any) {
+         if (err.code === 403 || err.code === 429) {
+           warn("sync", "Rate limit hit, retrying batch in 5s...", err.message);
+           await new Promise(resolve => setTimeout(resolve, 5000));
+           i -= BATCH_SIZE; 
+           continue; 
+         }
+         throw err;
       }
 
       debug("sync", `Processed batch ${Math.ceil(i / BATCH_SIZE) + 1}, emails parsed: ${allEmails.length}`);
@@ -207,11 +299,19 @@ async function runSync(fullSync: boolean) {
       payload: {
         newEmails: allEmails.length,
         updatedEmails: 0,
-        historyId: "",
+        historyId: newHistoryId || "",
       },
     });
-  } catch (err) {
-    error("sync", "Sync failed", err instanceof Error ? err.message : err);
+  } catch (err: any) {
+    // Log full error details for debugging
+    const errorDetails = {
+      message: err.message,
+      code: err.code,
+      errors: err.errors,
+      response: err.response?.data,
+    };
+    error("sync", "Sync failed with details", JSON.stringify(errorDetails, null, 2));
+
     send({
       type: "SYNC_ERROR",
       payload: {

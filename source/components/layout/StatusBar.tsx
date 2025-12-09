@@ -10,12 +10,15 @@ interface Shortcut {
 
 interface StatusBarProps {
   syncStatus: "idle" | "syncing" | "error";
+  syncMessage?: string;
+  progress?: number;
   unreadCount: number;
   lastSync?: Date;
   shortcuts?: Shortcut[];
 }
 
-export function StatusBar({ syncStatus, unreadCount, lastSync, shortcuts = [] }: StatusBarProps) {
+export function StatusBar({ syncStatus, syncMessage, progress, unreadCount, lastSync, shortcuts = [] }: StatusBarProps) {
+  // ... (formatLastSync implementation remains same) ...
   const formatLastSync = (date: Date) => {
     const now = new Date();
     const diff = now.getTime() - date.getTime();
@@ -38,7 +41,10 @@ export function StatusBar({ syncStatus, unreadCount, lastSync, shortcuts = [] }:
         {syncStatus === "syncing" && (
           <Box gap={1}>
             <Spinner />
-            <Text color={theme.colors.warning}>Syncing...</Text>
+            <Text color={theme.colors.warning}>
+              {syncMessage || "Syncing..."}
+              {progress !== undefined && progress >= 0 && ` (${Math.round(progress * 100)}%)`}
+            </Text>
           </Box>
         )}
         {syncStatus === "idle" && lastSync && (

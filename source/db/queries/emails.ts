@@ -13,8 +13,29 @@ export async function insertEmails(emails: Array<{ email: Email; vector: number[
   if (emails.length === 0) return;
 
   const table = await getEmailsTable();
-  const records = emails.map(({ email, vector }) => emailToRecord(email, vector));
-  await table.add(records);
+  const ids = emails.map((e) => e.email.id);
+  
+  // Check for existing IDs to avoid duplicates
+  // Chunk the check to avoid query limits if necessary (LanceDB SQL parser might have limits)
+  const existingIds = new Set<string>();
+  
+  // Simple check for now - optimizable later
+  const BATCH_CHECK = 100;
+  for (let i = 0; i < ids.length; i += BATCH_CHECK) {
+    const batch = ids.slice(i, i + BATCH_CHECK);
+    const idList = batch.map((id) => `"${id}"`).join(", ");
+    if (idList) {
+       const results = await table.query().where(`id IN (${idList})`).select(["id"]).toArray(); 
+       results.forEach((r) => existingIds.add(r.id as string));
+    }
+  }
+
+  const newEmails = emails.filter((e) => !existingIds.has(e.email.id));
+  
+  if (newEmails.length > 0) {
+    const records = newEmails.map(({ email, vector }) => emailToRecord(email, vector));
+    await table.add(records);
+  }
 }
 
 export async function getEmailById(id: string): Promise<Email | null> {
@@ -134,4 +155,10 @@ export async function getUnreadCount(): Promise<number> {
   const table = await getEmailsTable();
   const results = await table.query().where("isUnread = true").toArray();
   return results.length;
+}
+
+export async function getAllEmailIds(): Promise<string[]> {
+  const table = await getEmailsTable();
+  const results = await table.query().select(["id"]).toArray();
+  return results.map((r) => r.id as string);
 }

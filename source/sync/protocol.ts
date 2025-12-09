@@ -2,7 +2,7 @@ import type { Email, TriageCategory, TriageAction } from "../types/email.js";
 
 // Main thread -> Worker messages
 export type MainToWorkerMessage =
-  | { type: "START_SYNC"; payload: { fullSync: boolean } }
+  | { type: "START_SYNC"; payload: { fullSync: boolean; historyId?: string; existingIds?: string[] } }
   | { type: "STOP_SYNC" }
   | {
       type: "PUSH_LABELS";
@@ -10,7 +10,13 @@ export type MainToWorkerMessage =
     }
   | {
       type: "SET_CREDENTIALS";
-      payload: { accessToken: string; refreshToken: string; expiry: number };
+      payload: {
+        clientId: string;
+        clientSecret: string;
+        accessToken: string;
+        refreshToken: string;
+        expiry: number;
+      };
     };
 
 // Worker -> Main thread messages
@@ -58,6 +64,7 @@ export interface SyncState {
   status: "idle" | "syncing" | "error";
   phase?: SyncPhase;
   progress: number;
+  message?: string;
   lastSync?: Date;
   error?: string;
   stats?: SyncStats;

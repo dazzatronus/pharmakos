@@ -38,8 +38,21 @@ export function useAgent() {
           },
         ]);
 
+        // Convert chat history to Anthropic format
+        const history = messages
+          .filter((m) => m.role !== "system" && !m.id.startsWith("error-"))
+          .map((m): any => {
+            if (m.role === "user") {
+              return { role: "user", content: m.content };
+            } else {
+              // Reconstruct assistant message with tool calls if needed
+              // For now, simple text content
+              return { role: "assistant", content: m.content };
+            }
+          });
+
         // Run agent and stream responses
-        for await (const agentMessage of runAgent(content)) {
+        for await (const agentMessage of runAgent(content, history)) {
           if (agentMessage.type === "text") {
             assistantContent += agentMessage.content;
           } else if (agentMessage.type === "tool_use") {

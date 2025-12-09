@@ -7,7 +7,8 @@ import type {
   SyncState,
   EmailWithVector,
 } from "./protocol.js";
-import { loadTokens, saveTokens } from "./gmail/oauth.js";
+import { loadSyncState, saveSyncState, type StoredSyncState } from "./state.js";
+import { loadTokens, saveTokens, loadCredentials } from "./gmail/oauth.js";
 import { insertEmails } from "../db/queries/emails.js";
 import { debug, info, warn, error } from "../utils/logger.js";
 
@@ -20,18 +21,36 @@ export class SyncManager {
   private state: SyncState = { status: "idle", progress: 0 };
   private listeners: Set<SyncEventListener> = new Set();
   private pendingEmails: EmailWithVector[] = [];
+  private storedState: StoredSyncState = {};
 
   async initialize(): Promise<void> {
     info("sync", "Initializing SyncManager");
     const tokens = await loadTokens();
-    if (!tokens) {
-      error("sync", "No tokens found");
-      throw new Error("No tokens found. Please run setup first.");
+    const credentials = await loadCredentials();
+    this.storedState = await loadSyncState();
+
+    if (!tokens || !credentials) {
+      error("sync", "Missing tokens or credentials");
+      throw new Error("Missing credentials. Please run setup first.");
+    }
+
+    if (!tokens || !credentials) {
+      error("sync", "Missing tokens or credentials");
+      throw new Error("Missing credentials. Please run setup first.");
     }
 
     debug("sync", "Creating worker thread");
-    this.worker = new Worker(path.join(__dirname, "worker.js"), {
+    
+    // Determine worker path based on environment
+    const isTs = path.extname(import.meta.url) === ".ts";
+    const workerFile = isTs ? "worker.ts" : "worker.js";
+    const workerPath = path.join(__dirname, workerFile);
+
+    debug("sync", `Using worker file: ${workerPath}`);
+
+    this.worker = new Worker(workerPath, {
       workerData: {},
+      execArgv: isTs ? ["--import", "tsx/esm"] : undefined,
     });
 
     this.worker.on("message", this.handleWorkerMessage.bind(this));
@@ -48,10 +67,14 @@ export class SyncManager {
       }
     });
 
+    // ... (worker setup code)
+
     debug("sync", "Sending credentials to worker");
     this.send({
       type: "SET_CREDENTIALS",
       payload: {
+        clientId: credentials.clientId,
+        clientSecret: credentials.clientSecret,
         accessToken: tokens.accessToken,
         refreshToken: tokens.refreshToken,
         expiry: tokens.expiry,
@@ -84,10 +107,10 @@ export class SyncManager {
         break;
 
       case "SYNC_PROGRESS": {
-        const { phase, current, total } = message.payload;
+        const { phase, current, total, message: syncMessage } = message.payload;
         const progress = total > 0 ? current / total : 0;
         debug("sync", `Progress: ${phase} ${current}/${total} (${Math.round(progress * 100)}%)`);
-        this.updateState({ phase, progress });
+        this.updateState({ phase, progress, message: syncMessage });
         break;
       }
 
@@ -106,6 +129,13 @@ export class SyncManager {
         info("sync", `Sync complete: ${message.payload.newEmails} new, ${message.payload.updatedEmails} updated`);
         // Index any remaining emails
         await this.indexPendingEmails();
+        
+        // Save new history ID
+        if (message.payload.historyId) {
+          this.storedState.historyId = message.payload.historyId;
+          this.storedState.lastSync = Date.now();
+          await saveSyncState(this.storedState);
+        }
 
         this.updateState({
           status: "idle",
@@ -171,15 +201,33 @@ export class SyncManager {
     return this.state;
   }
 
-  startSync(fullSync: boolean = false): void {
+  async startSync(fullSync: boolean = false): Promise<void> {
     if (this.state.status === "syncing") {
       warn("sync", "Sync already in progress, ignoring start request");
       return;
     }
 
     info("sync", `Starting sync (fullSync: ${fullSync})`);
+    
+    // Get existing IDs for resume/dedupe support
+    let existingIds: string[] = [];
+    try {
+      const { getAllEmailIds } = await import("../db/queries/emails.js");
+      existingIds = await getAllEmailIds();
+      debug("sync", `Found ${existingIds.length} existing emails in DB`);
+    } catch (err) {
+      warn("sync", "Failed to load existing IDs", err);
+    }
+
     this.pendingEmails = [];
-    this.send({ type: "START_SYNC", payload: { fullSync } });
+    this.send({ 
+      type: "START_SYNC", 
+      payload: { 
+        fullSync, 
+        historyId: !fullSync ? this.storedState.historyId : undefined,
+        existingIds
+      } 
+    });
   }
 
   stopSync(): void {
