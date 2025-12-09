@@ -201,6 +201,27 @@ export class SyncManager {
     return this.state;
   }
 
+  async startSmartSync(): Promise<void> {
+    const TARGET_COUNT = 10000;
+    let count = 0;
+    
+    try {
+      const { getEmailCount } = await import("../db/queries/emails.js");
+      count = await getEmailCount();
+      debug("sync", `Smart Sync: Database has ${count} emails`);
+    } catch (err) {
+      warn("sync", "Smart Sync: Failed to check email count", err);
+    }
+
+    if (count < TARGET_COUNT) {
+      info("sync", `Backfill needed (${count}/${TARGET_COUNT}), starting full sync`);
+      return this.startSync(true);
+    } else {
+      info("sync", `Target reached (${count}/${TARGET_COUNT}), starting incremental sync`);
+      return this.startSync(false);
+    }
+  }
+
   async startSync(fullSync: boolean = false): Promise<void> {
     if (this.state.status === "syncing") {
       warn("sync", "Sync already in progress, ignoring start request");

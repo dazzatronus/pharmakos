@@ -214,7 +214,7 @@ async function runSync(fullSync: boolean, startHistoryId?: string, existingIds: 
       }
 
       const batch = toFetch.slice(i, i + BATCH_SIZE);
-      sendProgress("parsing_content", i, toFetch.length, `Fetching messages ${i + 1}-${Math.min(i + BATCH_SIZE, toFetch.length)}...`);
+      sendProgress("parsing_content", i, toFetch.length, `Downloading missing emails ${i + 1}-${Math.min(i + BATCH_SIZE, toFetch.length)}...`);
 
       try {
         const messages = await Promise.all(

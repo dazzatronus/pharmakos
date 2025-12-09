@@ -25,7 +25,7 @@ export function useSync() {
       // Start sync if not already running and not recently synced
       if (manager.getState().status === "idle") {
          info("app", "Auto-starting sync on mount");
-         manager.startSync(true); // Full sync to ensure backfill and eventual consistency
+         manager.startSmartSync(); // Smart sync decision
       }
     }
 
